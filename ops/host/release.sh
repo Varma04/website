@@ -22,7 +22,7 @@ docker pull "$image"
 test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$revision"
 if docker container inspect "$candidate" >/dev/null 2>&1; then docker rm -f "$candidate"; fi
 docker run -d --restart unless-stopped --name "$candidate" -p "127.0.0.1:$port:80" "$image"
-ready() { curl -fsS --max-time 5 --retry 10 --retry-connrefused --retry-delay 1 "$1" -o /dev/null; }
+ready() { curl -fsS --max-time 5 --retry 10 --retry-all-errors --retry-delay 1 "$1" -o /dev/null; }
 if ! ready "http://127.0.0.1:$port/" || ! ready "http://127.0.0.1:$port/images/github3.jpg"; then
   docker logs "$candidate"
   docker rm -f "$candidate"
