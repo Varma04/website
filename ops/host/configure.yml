@@ -1,0 +1,105 @@
+- name: Configure Abode hosts
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install Git, Docker and role packages
+      ansible.builtin.dnf:
+        name: "{{ ['docker', 'git', 'openssl'] + (['nginx'] if host_role == 'production' else []) }}"
+        state: present
+    - name: Enable Docker on boot
+      ansible.builtin.systemd:
+        name: docker
+        state: started
+        enabled: true
+    - name: Configure production web proxy
+      when: host_role == 'production'
+      block:
+        - name: Initialize the upstream location once
+          ansible.builtin.copy:
+            dest: /etc/nginx/abode-route.conf
+            content: "proxy_pass http://127.0.0.1:18081;\n"
+            force: false
+            mode: '0644'
+        - name: Configure the HTTP listener
+          ansible.builtin.copy:
+            dest: /etc/nginx/nginx.conf
+            mode: '0644'
+            content: |
+              user nginx;
+              worker_processes auto;
+              events { worker_connections 1024; }
+              http {
+                server {
+                  listen 80 default_server;
+                  location / { include /etc/nginx/abode-route.conf; }
+                }
+              }
+          notify: Reload nginx
+        - name: Enable nginx
+          ansible.builtin.systemd: {name: nginx, state: started, enabled: true}
+    - name: Configure Jenkins
+      when: host_role == 'controller'
+      block:
+        - name: Create private credential directory
+          ansible.builtin.file: {path: /etc/abode, state: directory, mode: '0700'}
+        - name: Generate local Jenkins administrator credential
+          ansible.builtin.shell: |
+            set -eu
+            umask 077
+            printf 'admin:%s\n' "$(openssl rand -hex 32)" > /etc/abode/auth
+            chown 1000:1000 /etc/abode/auth
+          args: {creates: /etc/abode/auth}
+          no_log: true
+        - name: Build the Jenkins controller image
+          ansible.builtin.command: docker build -f /opt/abode/controller.Dockerfile -t abode-controller /opt/abode
+          changed_when: false
+        - name: Check whether the running controller uses the built image
+          ansible.builtin.shell: |
+            current=$(docker inspect --format '{{ "{{.Image}}" }}' abode-jenkins 2>/dev/null || true)
+            desired=$(docker image inspect --format '{{ "{{.Id}}" }}' abode-controller)
+            test "$current" = "$desired"
+          register: image_match
+          failed_when: image_match.rc not in [0, 1]
+          changed_when: false
+        - name: Install Jenkins service
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/abode-jenkins.service
+            mode: '0644'
+            content: |
+              [Unit]
+              After=docker.service network-online.target
+              Requires=docker.service
+              [Service]
+              Restart=always
+              RestartSec=5
+              ExecStartPre=-/usr/bin/docker rm -f abode-jenkins
+              ExecStart=/usr/bin/docker run --name abode-jenkins --network host -e AWS_DEFAULT_REGION={{ target_region }} -e JAVA_OPTS=-Djenkins.install.runSetupWizard=false -v abode-jenkins-home:/var/jenkins_home -v /opt/abode:/opt/abode:ro -v /etc/abode/auth:/run/abode/auth:ro abode-controller --httpListenAddress=127.0.0.1 --httpPort=8080
+              ExecStop=/usr/bin/docker stop abode-jenkins
+              [Install]
+              WantedBy=multi-user.target
+          register: unit
+        - name: Start Jenkins
+          ansible.builtin.systemd:
+            name: abode-jenkins
+            enabled: true
+            daemon_reload: true
+            state: "{{ 'restarted' if unit.changed or image_match.rc != 0 else 'started' }}"
+        - name: Wait for the local Jenkins CLI
+          ansible.builtin.uri: {url: 'http://127.0.0.1:8080/jnlpJars/jenkins-cli.jar', dest: /opt/abode/cli.jar, mode: '0644'}
+          register: cli
+          until: cli is succeeded
+          retries: 60
+          delay: 5
+        - name: Check that the dispatcher can read the pipeline
+          ansible.builtin.command:
+            argv: [docker, exec, abode-jenkins, java, -jar, /opt/abode/cli.jar, -s, 'http://127.0.0.1:8080/', -auth, '@/run/abode/auth', get-job, Abode]
+          register: cli_check
+          until: cli_check.rc == 0
+          retries: 30
+          delay: 4
+          changed_when: false
+  handlers:
+    - name: Reload nginx
+      ansible.builtin.systemd: {name: nginx, state: reloaded}
