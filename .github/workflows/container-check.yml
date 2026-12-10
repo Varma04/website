@@ -1,0 +1,22 @@
+name: Verify the application container
+on:
+  push:
+    branches: [validation/container]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test the website
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build --pull -t abode-smoke .
+          container=$(docker run -d -p 127.0.0.1::80 abode-smoke)
+          trap 'docker logs "$container"; docker rm -f "$container"' EXIT
+          endpoint=$(docker port "$container" 80/tcp | head -1)
+          curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 1 "http://$endpoint/" -o /dev/null
+          python3 ops/test/http_check.py "http://$endpoint" .
