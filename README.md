@@ -1,0 +1,78 @@
+# Abode Software website delivery
+
+The application is the original `hshar/website` homepage and background image. The first two jobs run on every branch or tag push. Only a passing release from the current `master` commit can change the running website.
+
+| GitHub event | Jenkins jobs | Result |
+| --- | --- | --- |
+| Push to `develop`, a feature branch or a tag | Job1-build → Job2-test | Build and test an isolated candidate |
+| Push or merge to `master` | Job1-build → Job2-test → Job3-prod | Switch production to the tested ECR digest |
+| Failed build or test | Pipeline stops | Current production container keeps serving |
+| Older master build finishes late | Job3 records that its commit was superseded | Current production container keeps serving |
+
+## Install from the AWS console
+
+1. Fork `https://github.com/hshar/website` into a GitHub account you control. This project uses a public fork so the production host can verify the current master commit without storing a GitHub credential.
+2. In the target AWS region, open **Developer Tools → Settings → Connections → Create connection → GitHub**. Complete the GitHub App installation for the fork and wait for **Available**. Copy the new `arn:aws:codeconnections:...` connection ARN. The installing user needs repository administration rights for the webhook.
+3. In **CloudFormation → Create stack → With new resources**, upload `ops/cloudformation.json` (also provided separately at the top of the distribution). Supply a stack name, the fork as `owner/repo`, the connection ARN, a VPC, a public subnet in that same VPC with an Internet Gateway route, and the IPv4 CIDR allowed to view the website. For a one-person demonstration use your public IPv4 address followed by `/32`. Acknowledge creation of IAM resources.
+4. Wait for **CREATE_COMPLETE**. Both EC2 machines signal only after Ansible finishes. The controller also verifies that it can contact the Jenkins pipeline. The stack creates the CodeBuild webhook. The first successful master push brings the website online.
+5. For the first run, push the prepared `develop` branch **after** the webhook exists. Open a pull request from `develop` to `master` in your fork, confirm the develop test passed in Jenkins and merge. In **CloudFormation → Outputs → Website**, open the URL from an allowed client. For ongoing work, branch from develop, merge reviewed features back into develop, then release through a develop-to-master pull request. Configure the fork's branch rules to require pull requests and prevent force pushes to master.
+
+### Publish the prepared branch from the distribution
+
+The companion Git bundle contains the upstream history, original master and the implementation on develop. From the directory containing `website.bundle`, substitute your actual fork name below. Use a fresh directory and an authenticated GitHub Git client.
+
+```bash
+git clone -b develop website.bundle abode-website
+cd abode-website
+git remote rename origin bundle
+git remote add origin https://github.com/YOUR-ACCOUNT/YOUR-FORK.git
+git fetch origin
+git push -u origin develop
+```
+
+A fork with existing work on develop may reject this push. Merge the prepared commit through a feature branch in that case. Keep the fork's existing history.
+
+## Inspect a run
+
+The webhook CodeBuild project receives one GitHub push and submits the ref and commit to Jenkins over Systems Manager. Its successful status confirms Jenkins accepted the event. Inspect the **Abode** Jenkins run for the final result. Each child job prints the CodeBuild ID or production command result.
+
+- **Job1-build** starts an isolated x86 CodeBuild worker for the exact commit. Docker copies the product to `/var/www/html` on the pinned `hshar/webapp` base. Job1 pushes the candidate to ECR and records its manifest digest. Develop builds also need a temporary candidate image so the second worker can test that exact artifact.
+- **Job2-test** pulls that digest on another CodeBuild worker. It compares the revision label and checks the HTTP response bytes for `/` and `/images/github3.jpg` against the same Git checkout.
+- **Job3-prod** sends a restricted SSM command to the application host. The host verifies the live master SHA under a release lock, starts the candidate on the idle loopback port, checks the HTTP responses and changes the nginx upstream. An unsuccessful switch restores the previous route. A later master push cannot be overwritten by an already superseded queued build.
+
+Jenkins listens on the controller's loopback address. Use the controller ID from stack outputs and a local AWS CLI with the Session Manager plugin to open the UI.
+
+```bash
+aws ssm start-session --target YOUR-CONTROLLER-ID \
+  --document-name AWS-StartPortForwardingSession \
+  --parameters '{"portNumber":["8080"],"localPortNumber":["8080"]}' \
+  --region YOUR-REGION
+```
+
+Open `http://127.0.0.1:8080/`. An authorized administrator can retrieve the generated local login on the **controller** through EC2 → Connect → Session Manager with `sudo cat /etc/abode/auth`. Keep this value in the administrator session.
+
+## Acceptance checks
+
+1. Push a develop change. Save its commit SHA and Jenkins run number. Verify Job1 and Job2 succeeded and the prod stage was skipped.
+2. Merge the release to master. Verify all jobs succeeded, the Job1 digest matches the Job3 output, and the production URL shows the correct homepage and image.
+3. In a disposable feature branch, remove the background image and push. The container can build, but Job2 must fail, and the production URL must continue serving the previously released image. For a rollback of a released application change, revert it through a new master commit so the same tests run before release.
+
+## Operate the stack
+
+- Ansible installs the host packages and services. The CloudFormation template embeds trusted Jenkins job definitions and buildspecs. Application commits cannot change the controller configuration automatically. After changing infrastructure code, regenerate the template with `python3 ops/cloud/template.py > ops/cloudformation.json`. For existing hosts, rerun `cfn-init` for the appropriate logical resource, then rerun the Ansible command from that host's user data.
+- Debug provisioning in CloudFormation **Events**, then `/var/log/cloud-init-output.log` and `/var/log/cfn-init.log` on the host. Debug CI in Jenkins and the CodeBuild log group. A webhook registration failure can indicate that the connection is pending or its GitHub App lacks webhook access to the fork.
+- This configuration provisions a single application host serving HTTP, a Jenkins host, two encrypted 20 GiB volumes, two public IPv4 addresses, ECR storage, logs and on-demand CodeBuild runs. EC2, public IPs and storage can incur charges while idle. For teardown, delete the dedicated stack after preserving any logs or ECR images you need. Its repository is emptied at deletion. The pre-existing VPC, subnet, GitHub fork and connection have independent lifecycles.
+
+## Reproduce local checks
+
+```bash
+python3 ops/cloud/template.py > /tmp/abode-template.json
+cmp /tmp/abode-template.json ops/cloudformation.json
+cfn-lint --regions ap-south-1 --template ops/cloudformation.json
+ansible-playbook --syntax-check -i localhost, ops/host/configure.yml
+for file in ops/cloud/*.sh ops/host/*.sh; do bash -n "$file" || exit 1; done
+```
+
+The source HTTP checker can also run against a local static server or a running application container using `python3 ops/test/http_check.py http://127.0.0.1:8080 .`.
+
+[AWS CodeBuild GitHub App connection](https://docs.aws.amazon.com/codebuild/latest/userguide/connections-github-app.html) · [CodeBuild push filters](https://docs.aws.amazon.com/codebuild/latest/userguide/github-webhook.html) · [Jenkins CLI](https://www.jenkins.io/doc/book/managing/cli/)
