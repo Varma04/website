@@ -1,0 +1,20 @@
+- name: Install an isolated Jenkins controller on this CodeBuild worker
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+  tasks:
+    - name: Install Git, OpenSSL and curl if missing
+      ansible.builtin.apt:
+        name: [git, openssl, curl]
+        state: present
+    - name: Check the managed Docker daemon
+      ansible.builtin.command: docker info
+      changed_when: false
+    - name: Install Jenkins, Pipeline and Timestamper
+      ansible.builtin.command: docker build --pull -t abode-controller /opt/abode
+      register: controller
+      retries: 2
+      delay: 4
+      until: controller.rc == 0

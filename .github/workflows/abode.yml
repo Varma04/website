@@ -1,0 +1,43 @@
+name: Abode Jenkins pipeline
+on: push
+permissions:
+  id-token: write
+jobs:
+  codebuild:
+    if: github.repository == 'Varma04/website' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      ENDPOINT: https://k395w0sb1l.execute-api.ap-south-1.amazonaws.com/push
+    steps:
+      - name: Submit signed push and wait for Jenkins
+        shell: bash
+        run: |
+          set -euo pipefail
+          request() {
+            local jwt
+            jwt=$(curl -fsS --retry 3 -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=abode-website-1491587178" | jq -er .value)
+            echo "::add-mask::$jwt" >&2
+            curl -fsS --retry 4 --retry-delay 4 --max-time 25 -X POST -H "Authorization: Bearer $jwt" "$ENDPOINT$1"
+          }
+          # Keep the same AWS idempotency token while another build occupies this project.
+          id=''
+          for submission in {1..28}; do
+            if id=$(request '' | jq -er .id); then break; fi
+            echo "CodeBuild did not accept the submission yet. Retrying with a fresh token."
+            sleep 18
+          done
+          test -n "$id"
+          echo "AWS CodeBuild $id"
+          for attempt in {1..120}; do
+            sleep 15
+            status=$(request "?id=$id")
+            echo "$status"
+            case "$status" in
+              SUCCEEDED) exit 0 ;;
+              IN_PROGRESS) ;;
+              *) exit 1 ;;
+            esac
+          done
+          exit 1
