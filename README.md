@@ -5,11 +5,28 @@ The application is the original `hshar/website` homepage and background image. T
 | GitHub event | Jenkins jobs | Result |
 | --- | --- | --- |
 | Push to `develop`, a feature branch or a tag | Job1-build → Job2-test | Build and test an isolated candidate |
-| Push or merge to `master` | Job1-build → Job2-test → Job3-prod | Switch production to the tested ECR digest |
-| Failed build or test | Pipeline stops | Current production container keeps serving |
-| Older master build finishes late | Job3 records that its commit was superseded | Current production container keeps serving |
+| Push or merge to `master` | Job1-build → Job2-test → Job3-prod | Publish the two files verified inside the container |
+| Failed build or test | Pipeline stops | The previous site stays live |
+| Older master build finishes late | The release checks the latest master SHA | The previous site stays live |
 
-## Check the account before launching
+## Live deployment in Mumbai
+
+The **abode-demo** stack uses the template in [ops/demo/stack.json](ops/demo/stack.json). It runs Jenkins inside an isolated CodeBuild worker for each push. No persistent EC2 host, public Jenkins login, GitHub token in the repo or container registry is required. CloudFront serves the static product over HTTPS from a private S3 bucket. Only the two verified files are published. The Docker container runs during testing.
+
+- [Open the production website](https://d2wkjzlqtrkbrf.cloudfront.net/). [CloudFormation](https://ap-south-1.console.aws.amazon.com/cloudformation/home?region=ap-south-1#/stacks) lists the website under **abode-demo → Outputs → WebsiteUrl**.
+- The [push workflow](.github/workflows/abode.yml) obtains a short-lived GitHub OIDC token. API Gateway verifies the issuer and audience. Lambda verifies the repository ID, workflow path, push event, ref and commit before submitting the build and reporting its status. The workflow contains no AWS access keys. The AWS GitHub connection is independent of this trigger.
+- [CodeBuild](https://ap-south-1.console.aws.amazon.com/codesuite/codebuild/projects?region=ap-south-1) runs **abode-demo-check** on pushes outside master and **abode-demo-release** on master. Separate IAM roles keep the test project from publishing files.
+- Each worker uses Ansible to provision Jenkins with Pipeline and Timestamper. The stack embeds the [Jenkinsfile](Jenkinsfile) and its three child jobs. The controller interacts with its own worker through a per-build directory. No Docker socket or AWS key is mounted in Jenkins.
+- Job1 builds the Dockerfile from the exact commit. Job2 starts that image ID and compares the homepage and background against the checked-out files over HTTP. Job3 requests upload of those verified responses only for the current master SHA. The two S3 writes are sequential. For a rollback, revert the release through a new commit and allow the pipeline to run again.
+- Work in feature branches, merge reviewed changes to develop and use a develop-to-master pull request after the check project passes. Check the **Build logs** tab and exported variables in CodeBuild. A successful develop run has a VERIFIED_SHA and no RELEASED_SHA. A successful master release has matching values. Jenkins is removed at the end of each run. CloudWatch logs expire in three days.
+- The worker uses Linux general1.small with a 15-minute timeout. One worker per project is allowed at a time. Check GitHub Actions for failed submissions and rerun the push workflow if necessary. Monitor build minutes, S3 storage and requests, CloudFront traffic, API Gateway requests, Lambda and CloudWatch logs. Actual cost depends on usage and AWS allowances.
+- Regenerate the deployed template with `python3 ops/demo/generate.py > ops/demo/stack.json`. For changes to the trusted build scripts or pipeline, update the stack explicitly. After recreating the stack, use its PushUrl output for ENDPOINT in the workflow. To retire this installation, delete only the dedicated stack. Its private S3 bucket is retained for recovery and continues using storage until emptied and deleted. The GitHub connection is separate.
+
+## Optional two-server deployment
+
+The rest of this guide describes the separate persistent EC2 and ECR version in `ops/cloudformation.json`. Running both stacks creates duplicate triggers and adds costs. Use the on-demand stack above for this project.
+
+### Check the account before launching
 
 For a zero-charge demonstration, first verify that the target account has an active AWS Free Plan, remaining credits and enough time to run the demonstration. Check **Cost and Usage** on AWS Console Home or run the following read-only command in an authenticated AWS CLI.
 
@@ -22,7 +39,7 @@ Proceed only if the result shows `FREE`, `ACTIVE`, positive credits and a future
 
 [AWS Free Plan](https://aws.amazon.com/free/) · [EC2 eligibility](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html)
 
-## Install from the AWS console
+### Install the two-server version from the AWS console
 
 1. Fork `https://github.com/hshar/website` into a GitHub account you control. This project uses a public fork so the production host can verify the current master commit without storing a GitHub credential.
 2. In the target AWS region, open **Developer Tools → Settings → Connections → Create connection → GitHub**. Complete the GitHub App installation for the fork and wait for **Available**. Copy the new `arn:aws:codeconnections:...` connection ARN. The installing user needs repository administration rights for the webhook.
