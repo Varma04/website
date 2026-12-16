@@ -21,7 +21,14 @@ jobs:
             echo "::add-mask::$jwt" >&2
             curl -fsS --retry 4 --retry-delay 4 --max-time 25 -X POST -H "Authorization: Bearer $jwt" "$ENDPOINT$1"
           }
-          id=$(request '' | jq -er .id)
+          # Keep the same AWS idempotency token while another build occupies this project.
+          id=''
+          for submission in {1..28}; do
+            if id=$(request '' | jq -er .id); then break; fi
+            echo "CodeBuild did not accept the submission yet. Retrying with a fresh token."
+            sleep 18
+          done
+          test -n "$id"
           echo "AWS CodeBuild $id"
           for attempt in {1..120}; do
             sleep 15
