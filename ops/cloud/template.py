@@ -150,7 +150,7 @@ controller_files = {file: read("ops/jenkins/" + file) for file in (
 controller_files.update({"Jenkinsfile": read("Jenkinsfile"), "enqueue.sh": read("ops/host/enqueue.sh"),
                          "config.json": sub(json.dumps({"Build": "${Build}", "Test": "${Test}",
                                                         "Production": "${Production}", "ReleaseDocument": "${Release}"}))})
-host("Controller", "controller", "t3.medium", "ControllerGroup", controller_files)
+host("Controller", "controller", "t3.small", "ControllerGroup", controller_files)
 dispatch = project("PushTrigger", "DispatchRole", read("ops/cloud/dispatch.sh"),
                    {"DOCUMENT": dispatch_doc, "CONTROLLER": ref("Controller")}, webhook=True)
 

@@ -9,6 +9,19 @@ The application is the original `hshar/website` homepage and background image. T
 | Failed build or test | Pipeline stops | Current production container keeps serving |
 | Older master build finishes late | Job3 records that its commit was superseded | Current production container keeps serving |
 
+## Check the account before launching
+
+For a zero-charge demonstration, first verify that the target account has an active AWS Free Plan, remaining credits and enough time to run the demonstration. Check **Cost and Usage** on AWS Console Home or run the following read-only command in an authenticated AWS CLI.
+
+```bash
+aws freetier get-account-plan-state --region us-east-1 \
+  --query '[accountPlanType,accountPlanStatus,accountPlanRemainingCredits,accountPlanExpirationDate]'
+```
+
+Proceed only if the result shows `FREE`, `ACTIVE`, positive credits and a future expiration date. Stop if a service requires a plan upgrade or the check is unavailable. A paid account can incur charges even when a service has a free monthly allowance. The stack uses a t3.small Jenkins controller and a t3.micro application host. Both consume credits while running. Remove the dedicated stack when the demonstration ends to conserve credits.
+
+[AWS Free Plan](https://aws.amazon.com/free/) · [EC2 eligibility](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html)
+
 ## Install from the AWS console
 
 1. Fork `https://github.com/hshar/website` into a GitHub account you control. This project uses a public fork so the production host can verify the current master commit without storing a GitHub credential.
