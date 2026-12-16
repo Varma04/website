@@ -1,14 +1,15 @@
 name: Abode Jenkins pipeline
-on: push
+# AWS deployment retired. Automatic push triggers are disabled.
+on: workflow_dispatch
 permissions:
   id-token: write
 jobs:
   codebuild:
-    if: github.repository == 'Varma04/website' && !github.event.deleted
+    if: ${{ false }} # No runner or AWS calls, even on manual dispatch.
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      ENDPOINT: https://k395w0sb1l.execute-api.ap-south-1.amazonaws.com/push
+      ENDPOINT: ${{ vars.ABODE_PUSH_URL }}
     steps:
       - name: Submit signed push and wait for Jenkins
         shell: bash
