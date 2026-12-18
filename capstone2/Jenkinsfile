@@ -1,0 +1,26 @@
+pipeline {
+  agent any
+  options { skipDefaultCheckout(); disableConcurrentBuilds(); timeout(time: 10, unit: 'MINUTES') }
+  parameters {
+    string(name: 'REVISION', defaultValue: '')
+    string(name: 'IMAGE_REF', defaultValue: '')
+  }
+  stages {
+    stage('Verify master and Docker Hub digest') {
+      steps {
+        sh 'bash /pipeline/rollout.sh verify'
+      }
+    }
+    stage('Two-replica acceptance test') {
+      steps {
+        sh 'bash /pipeline/rollout.sh acceptance'
+      }
+    }
+    stage('Production on the 25th IST') {
+      when { expression { sh(script: 'TZ=Asia/Kolkata date +%d', returnStdout: true).trim() == '25' } }
+      steps {
+        sh 'bash /pipeline/rollout.sh production'
+      }
+    }
+  }
+}
