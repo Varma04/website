@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-cli(){ java -Xmx160m -jar /opt/analytics/cli.jar -s http://127.0.0.1:8080/ -auth @/opt/analytics/auth "$@"; }
+cli(){ java -Xmx160m -jar /opt/analytics/cli.jar -http -s http://127.0.0.1:8080/ -auth @/opt/analytics/auth "$@"; }
 if [[ "$1" == --check ]]; then
   cli version
   cli list-jobs | grep '^Analytics$'

@@ -4,6 +4,9 @@ import jenkins.model.Jenkins
 import org.jenkinsci.plugins.workflow.job.WorkflowJob
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition
 def j = Jenkins.get()
+def location = jenkins.model.JenkinsLocationConfiguration.get()
+location.setUrl("http://127.0.0.1:8080/")
+location.save()
 def auth = new File('/pipeline/auth').text.trim().split(':', 2)
 def realm = new HudsonPrivateSecurityRealm(false)
 if (User.getById(auth[0],false)==null) realm.createAccount(auth[0],auth[1])
