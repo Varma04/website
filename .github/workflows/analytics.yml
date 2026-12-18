@@ -1,14 +1,11 @@
 name: Analytics delivery
-on:
-  push:
-  workflow_dispatch:
-  schedule:
-    - cron: '35 4 25 * *' # 10:05 India time
+# Lab retired. The working version is in commit d222ab2.
+on: workflow_dispatch
 permissions:
   contents: read
 jobs:
   docker:
-    if: github.repository == 'Varma04/website' && !github.event.deleted
+    if: ${{ false }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     outputs:
@@ -45,13 +42,13 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
   codebuild:
     needs: docker
-    if: always() && github.repository == 'Varma04/website' && github.ref == 'refs/heads/master' && !github.event.deleted
+    if: ${{ false }}
     runs-on: ubuntu-latest
     permissions:
       id-token: write
     timeout-minutes: 35
     env:
-      ENDPOINT: https://h8dombncc9.execute-api.ap-south-1.amazonaws.com/push
+      ENDPOINT: ${{ vars.ANALYTICS_PUSH_URL }}
       DIGEST: ${{ needs.docker.outputs.digest }}
       HUB_ID: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
