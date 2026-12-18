@@ -1,0 +1,87 @@
+name: Analytics delivery
+on:
+  push:
+  workflow_dispatch:
+  schedule:
+    - cron: '35 4 25 * *' # 10:05 India time
+permissions:
+  contents: read
+jobs:
+  docker:
+    if: github.repository == 'Varma04/website' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      digest: ${{ steps.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build the custom Dockerfile and test both HTTP responses
+        run: bash capstone2/ci/build.sh "$GITHUB_SHA"
+      - name: Check the pipeline contract and release boundary
+        run: python3 capstone2/tests/test_delivery.py
+      - name: Publish a tested candidate by digest to Docker Hub
+        if: github.ref == 'refs/heads/master'
+        id: publish
+        env:
+          HUB_ID: ${{ secrets.DOCKERHUB_USERNAME }}
+          HUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$HUB_ID" || -z "$HUB_TOKEN" ]]; then
+            echo "::warning::Docker Hub secrets missing. CodeBuild will test the revision and block deployment."
+            exit 0
+          fi
+          [[ "$HUB_ID" =~ ^[a-z0-9_-]+$ ]]
+          tag="docker.io/$HUB_ID/analytics-website:sha-$GITHUB_SHA"
+          trap 'docker logout >/dev/null' EXIT
+          printf '%s' "$HUB_TOKEN" | docker login -u "$HUB_ID" --password-stdin
+          docker tag "analytics:$GITHUB_SHA" "$tag"
+          docker push "$tag" | tee /tmp/push.log
+          digest=$(awk '/digest: sha256:/{print $3}' /tmp/push.log | tail -1)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+  codebuild:
+    needs: docker
+    if: always() && github.repository == 'Varma04/website' && github.ref == 'refs/heads/master' && !github.event.deleted
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+    timeout-minutes: 35
+    env:
+      ENDPOINT: https://h8dombncc9.execute-api.ap-south-1.amazonaws.com/push
+      DIGEST: ${{ needs.docker.outputs.digest }}
+      HUB_ID: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - name: Submit the master SHA to AWS CodeBuild and wait for Jenkins
+        shell: bash
+        run: |
+          set -eu -o pipefail
+          request() {
+            token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=analytics-c2-1491587178" | jq -er .value)
+            echo "::add-mask::$token" >&2
+            curl -fsS --max-time 20 --retry 3 -X POST -H "Authorization: Bearer $token" "$ENDPOINT?$1"
+          }
+          IMAGE=''
+          if [[ -n "$DIGEST" ]]; then IMAGE="docker.io/$HUB_ID/analytics-website@$DIGEST"; fi
+          id=''
+          for attempt in {1..36}; do
+            if id=$(request "image=$IMAGE" | jq -er .id); then break; fi
+            sleep 15
+          done
+          test -n "$id"
+          echo "AWS CodeBuild $id"
+          for attempt in {1..150}; do
+            sleep 10
+            status=$(request "id=$id")
+            echo "$status"
+            case "$status" in
+              SUCCEEDED) exit 0;;
+              IN_PROGRESS) ;;
+              *) exit 1;;
+            esac
+          done
+          exit 1

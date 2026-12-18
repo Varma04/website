@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+cli(){ java -Xmx160m -jar /opt/analytics/cli.jar -s http://127.0.0.1:8080/ -auth @/opt/analytics/auth "$@"; }
+if [[ "$1" == --check ]]; then
+  cli version
+  cli list-jobs | grep '^Analytics$'
+  exit
+fi
+[[ "$1" =~ ^[0-9a-f]{40}$ ]]
+[[ "$2" =~ ^docker\.io/[a-z0-9_-]+/analytics-website@sha256:[a-f0-9]{64}$ ]]
+cli build Analytics -s -v -p REVISION="$1" -p IMAGE_REF="$2"

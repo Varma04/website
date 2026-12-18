@@ -1,0 +1,63 @@
+- name: Prepare Jenkins files
+  ansible.builtin.file:
+    path: /opt/analytics
+    state: directory
+    mode: '0755'
+- name: Copy Jenkins jobs and Kubernetes definition
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "/opt/analytics/{{ item.dest }}"
+    mode: '0644'
+  loop:
+    - {src: controller.Dockerfile, dest: Dockerfile}
+    - {src: init.groovy, dest: init.groovy}
+    - {src: ../Jenkinsfile, dest: Jenkinsfile}
+    - {src: ../k8s/site.yaml, dest: site.yaml}
+    - {src: rollout.sh, dest: rollout.sh}
+- name: Install local pipeline launcher
+  ansible.builtin.copy:
+    src: launch
+    dest: /opt/analytics/launch
+    mode: '0700'
+- name: Install namespace-scoped Kubernetes identity
+  ansible.builtin.copy:
+    content: "{{ hostvars['worker2'].restricted.stdout }}\n"
+    dest: /opt/analytics/kubeconfig
+    owner: '1000'
+    mode: '0400'
+  no_log: true
+- name: Create local Jenkins login
+  ansible.builtin.shell: |
+    umask 077
+    printf "admin:%s" "$(openssl rand -hex 32)" > /opt/analytics/auth
+    chown 1000:1000 /opt/analytics/auth
+  args:
+    creates: /opt/analytics/auth
+- name: Limit the controller build context
+  ansible.builtin.copy:
+    dest: /opt/analytics/.dockerignore
+    content: "*\n!Dockerfile\n!init.groovy\n"
+- name: Install Jenkins LTS and Pipeline
+  ansible.builtin.command: docker build --build-arg KUBE={{ hostvars.worker2.k3s_version.stdout.split('+')[0] }} -t analytics-controller /opt/analytics
+  register: container
+  retries: 2
+  delay: 5
+  until: container.rc == 0
+- name: Start Jenkins on loopback
+  ansible.builtin.shell: |
+    set -e
+    docker rm -f controller >/dev/null 2>&1 || true
+    docker run -d --name controller --restart unless-stopped -p 127.0.0.1:8080:8080 \
+      -v analytics-jenkins:/var/jenkins_home -v /opt/analytics:/pipeline:ro \
+      -e JAVA_OPTS="-Djenkins.install.runSetupWizard=false -Xmx680m" \
+      -e KUBECONFIG=/pipeline/kubeconfig -e NODE_IP={{ hostvars.worker2.private_ip }} analytics-controller
+- name: Verify the Jenkins pipeline
+  ansible.builtin.shell: |
+    set -eu
+    curl -fsS http://127.0.0.1:8080/jnlpJars/jenkins-cli.jar -o /opt/analytics/cli.jar
+    /opt/analytics/launch --check
+  register: jenkins
+  retries: 60
+  delay: 5
+  until: jenkins.rc == 0
+- debug: var=jenkins.stdout_lines

@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: analytics
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: {app: analytics}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 1, maxSurge: 0}
+  template:
+    metadata:
+      labels: {app: analytics}
+    spec:
+      automountServiceAccountToken: false
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels: {app: analytics}
+            topologyKey: kubernetes.io/hostname
+      containers:
+      - name: website
+        image: IMAGE_BY_DIGEST
+        imagePullPolicy: IfNotPresent
+        ports: [{containerPort: 8080, name: http}]
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          runAsUser: 101
+          capabilities: {drop: [ALL]}
+          seccompProfile: {type: RuntimeDefault}
+        readinessProbe:
+          httpGet: {path: /, port: http}
+          periodSeconds: 3
+        livenessProbe:
+          httpGet: {path: /, port: http}
+          initialDelaySeconds: 10
+        resources:
+          requests: {cpu: 10m, memory: 16Mi}
+          limits: {cpu: 150m, memory: 80Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: analytics
+spec:
+  type: NodePort
+  selector: {app: analytics}
+  ports:
+  - name: http
+    port: 80
+    targetPort: http
+    nodePort: 30008

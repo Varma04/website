@@ -1,0 +1,142 @@
+---
+- name: Install the assigned software on the four workers
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Wait for the Systems Manager SSH tunnel
+      ansible.builtin.wait_for_connection:
+        timeout: 360
+        sleep: 8
+    - name: Wait for cloud-init
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+      register: boot
+      failed_when: boot.rc not in [0, 2]
+    - name: Install Docker on the cluster and Jenkins host
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 1800
+        lock_timeout: 300
+        name: [docker.io, curl, ca-certificates, git]
+        state: present
+    - name: Install Java on Worker1 and Worker3
+      ansible.builtin.apt:
+        name: openjdk-21-jre-headless
+        lock_timeout: 300
+      when: inventory_hostname in ['worker1','worker3']
+    - name: Start the Docker engine
+      ansible.builtin.systemd_service:
+        name: docker
+        state: started
+        enabled: true
+    - name: Check engine
+      ansible.builtin.command: docker --version
+      changed_when: false
+      register: engine
+    - debug: var=engine.stdout
+    - name: Show Java runtime
+      ansible.builtin.command: java --version
+      when: inventory_hostname in ['worker1','worker3']
+      register: java
+      changed_when: false
+    - debug: var=java.stdout_lines
+      when: java is not skipped
+    - name: Download the Kubernetes installer
+      ansible.builtin.get_url:
+        url: https://get.k3s.io
+        dest: /tmp/install-k3s.sh
+        mode: '0700'
+      when: inventory_hostname != 'worker1'
+
+- name: Create a private Kubernetes control plane
+  hosts: worker2
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install K3s with Docker, without a public ingress controller
+      ansible.builtin.command:
+        cmd: sh /tmp/install-k3s.sh server --docker --node-name worker2 --disable traefik --disable servicelb --disable metrics-server --tls-san {{ private_ip }}
+        creates: /etc/rancher/k3s/k3s.yaml
+    - name: Wait for Kubernetes
+      ansible.builtin.command: kubectl get --raw=/readyz
+      register: ready
+      retries: 36
+      delay: 5
+      until: ready.rc == 0
+      changed_when: false
+    - name: Read agent join token
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/node-token
+      register: join
+      no_log: true
+    - name: Get server version
+      ansible.builtin.shell: k3s --version | head -1 | awk '{print $3}'
+      register: k3s_version
+      changed_when: false
+
+- name: Register two Kubernetes agents
+  hosts: worker3,worker4
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Join the same Kubernetes version
+      ansible.builtin.command:
+        cmd: sh /tmp/install-k3s.sh agent --docker --node-name {{ inventory_hostname }}
+        creates: /etc/systemd/system/k3s-agent.service
+      environment:
+        INSTALL_K3S_VERSION: "{{ hostvars['worker2'].k3s_version.stdout }}"
+        K3S_URL: "https://{{ hostvars['worker2'].private_ip }}:6443"
+        K3S_TOKEN: "{{ hostvars['worker2'].join.content | b64decode | trim }}"
+      no_log: true
+- name: Scope the deployment account to the website namespaces
+  hosts: worker2
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check that three Kubernetes nodes registered
+      ansible.builtin.shell: kubectl get nodes --no-headers | wc -l
+      register: node_count
+      retries: 45
+      delay: 4
+      until: node_count.stdout == '3'
+      changed_when: false
+    - name: Require all nodes to be Ready
+      ansible.builtin.command: kubectl wait --for=condition=Ready nodes --all --timeout=240s
+      changed_when: false
+    - name: Report node placement and runtime
+      ansible.builtin.command: kubectl get nodes -o wide
+      register: report
+      changed_when: false
+    - debug: var=report.stdout_lines
+    - name: Provision deployment identity
+      ansible.builtin.copy:
+        src: rbac.yaml
+        dest: /root/rbac.yaml
+        mode: '0600'
+    - name: Create isolated acceptance and production namespaces
+      ansible.builtin.command: kubectl apply -f /root/rbac.yaml
+    - name: Issue scoped kubeconfig
+      ansible.builtin.shell: |
+        set -eu
+        ca=$(kubectl -n acceptance get secret delivery -o jsonpath='{.data.ca\.crt}')
+        token=$(kubectl -n acceptance get secret delivery -o jsonpath='{.data.token}' | base64 -d)
+        test -n "$ca" && test -n "$token" || exit 1
+        echo "$ca" | base64 -d >/root/analytics-ca.crt
+        export KUBECONFIG=/root/delivery.conf
+        kubectl config set-cluster analytics --server=https://{{ private_ip }}:6443 --certificate-authority=/root/analytics-ca.crt --embed-certs=true >/dev/null
+        kubectl config set-credentials delivery --token="$token" >/dev/null
+        kubectl config set-context delivery --user=delivery --cluster=analytics --namespace=acceptance >/dev/null
+        kubectl config use-context delivery >/dev/null
+        cat /root/delivery.conf
+      register: restricted
+      retries: 8
+      delay: 3
+      until: restricted.rc == 0
+      no_log: true
+- name: Configure the Jenkins pipeline
+  hosts: worker1
+  become: true
+  gather_facts: false
+  tasks:
+    - import_tasks: jenkins.yml
